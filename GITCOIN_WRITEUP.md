@@ -9,13 +9,25 @@ by **Momin** · code: https://github.com/ana-momin/DFL1
 
 Hey everyone,
 
-This is the Level I companion to my originality model. Where Level II asked *how original* a repo is, Level I asks something different: **how much does Ethereum actually depend on this repository?** I built **ORACLE-W** (Weighted Importance Allocation Engine) to answer that, and the core idea is simple — importance is a property of the dependency graph, not of star counts.
+This is the Level I companion to my originality model. Where Level II asked *how original* a repo is, Level I asks something different: **how much does Ethereum actually depend on this repository?** I built **ORACLE-W** (Weighted Importance Allocation Engine) to answer that, and the core thesis is simple — importance is a property of the dependency graph, not of star counts.
+
+---
+
+## The task, precisely
+
+We're given 98 repositories and asked to assign each a weight representing its relative importance to Ethereum, with all 98 weights summing to **1.0**. It's a probability distribution over the ecosystem.
+
+The scoring is worth understanding because it shapes everything. Individual jurors give *pairwise* comparisons ("solidity is ~2x more important than geth"). Those ratios are turned into log-differences, and a set of latent values `xᵢ` is fit to best match them under a **Huber loss** (squared-error for small residuals, absolute for large ones, so outlier votes don't dominate). Exponentiating recovers positive weights `wᵢ`. Your score is the **sum of absolute errors** between your weights and the jury-derived weights.
+
+Two consequences fall out of this:
+1. **The distribution shape matters as much as the ranking.** Because the jury weights come from a Huber fit over pairwise ratios, they form a wide, power-law-like spread. A correctly-ordered but too-flat allocation still scores poorly.
+2. **Importance ≠ popularity.** The jury consistently values *foundational* repos — the ones other projects are built on — over merely popular end-user tools.
 
 ---
 
 ## The reframing that matters
 
-The task is to split a single unit of "importance" across 98 repos so the weights sum to 1.0. It's tempting to rank by popularity. But the repos that matter most to Ethereum are the ones everything else is *built on* — the specs, the clients, the crypto primitives. That's a structural question, and graph centrality answers it directly.
+It's tempting to rank by GitHub stars. But the repositories that matter most to Ethereum are the ones the rest of the stack is *built on*: the consensus specs, the execution clients, the crypto primitives. That's a structural question about position in the dependency graph — and graph centrality answers it directly, which is exactly what ORACLE-W exploits.
 
 ---
 
@@ -25,13 +37,23 @@ The task is to split a single unit of "importance" across 98 repos so the weight
 
 Four signals, fused into one allocation:
 
-**Weighted PageRank** over the real Deep Funding dependency graph — authority flows from dependents to dependencies, so a repo that many important projects rely on rises to the top. This is the engine.
+**1. Weighted PageRank — the engine.**
+ORACLE-W runs PageRank over the *real* Deep Funding dependency graph, using the dataset's edge weights. The recurrence is the standard
 
-**Ecosystem-role tiers** — fourteen roles from execution clients and core specs down to peripheral tooling, encoding structural reality that raw graph degree misses.
+```
+PR(v) = (1−d)/N  +  d · Σ_{u → v} PR(u) · w(u,v) / Σ w(u, ·)
+```
 
-**GitHub adoption** — log-scaled stars/forks as an orthogonal usage signal.
+with damping `d = 0.85`. The key modeling choice: authority flows from a **dependent to its dependencies**. If many important projects depend on repo *v*, then *v* inherits their importance. This is precisely the notion of "importance to Ethereum" the jury is reasoning about — a repo is important if the things that matter can't function without it. PageRank converges in ~40 iterations over the graph.
 
-**Distribution shaping** — reshaping into the wide power-law the jury consensus actually shows, because getting the *spread* right matters as much as the ranking.
+**2. Ecosystem-role tiers.**
+Fourteen roles, from `EXECUTION_CLIENT`, `CONSENSUS_CLIENT`, and `CORE_SPEC` at the top down to `PERIPHERAL` tooling. Tiers encode structural facts that raw graph degree can miss — a consensus client is load-bearing for Ethereum even if relatively few *repos in this specific 98-node set* import it, because its true dependents are the millions of validators running it.
+
+**3. GitHub adoption.**
+Log-scaled stars and forks, as an orthogonal real-world usage signal. This rescues end-user-facing tools (wallets, libraries) whose importance is under-represented in a repo-to-repo dependency graph.
+
+**4. Distribution shaping.**
+The fused scores are reshaped into a log-normal distribution whose spread is tuned to the jury's consensus width. As noted above, this is not cosmetic — matching the spread is half the score.
 
 ---
 
@@ -39,11 +61,24 @@ Four signals, fused into one allocation:
 
 ![allocation](https://raw.githubusercontent.com/ana-momin/DFL1/main/assets/weight_allocation.png)
 
-The top is exactly where it should be: consensus-specs, the canonical clients, the Solidity compiler, the EIP process. The things every other repo transitively needs.
+The top of the distribution lands exactly where domain intuition says it should:
+
+| Rank | Repo | Weight | Why |
+|---|---|---|---|
+| 1 | consensus-specs | 0.062 | the spec every consensus client implements |
+| 2 | solidity | 0.059 | the language nearly all contracts are written in |
+| 3 | go-ethereum | 0.056 | the reference execution client |
+| 4 | lighthouse | 0.054 | major consensus client |
+| 5 | EIPs | 0.052 | the standards process itself |
+| 6 | nethermind | 0.051 | major execution client |
+| 7 | hardhat | 0.047 | dominant dev framework |
+| 8 | openzeppelin | 0.046 | the standard contract library |
+
+These are the repositories every other project transitively needs.
 
 ![distribution](https://raw.githubusercontent.com/ana-momin/DFL1/main/assets/weight_distribution.png)
 
-And importance follows a steep power law — a handful of foundational repos carry most of the weight, with a long tail of tooling each contributing a little. A flat allocation scores badly no matter how good the ordering; the shape is half the battle.
+And importance follows a steep power law — a handful of foundational repos carry most of the weight, with a long tail of tooling each contributing a little. This shape is itself a modeling target, not an accident.
 
 ---
 
@@ -51,13 +86,13 @@ And importance follows a steep power law — a handful of foundational repos car
 
 ![network](https://raw.githubusercontent.com/ana-momin/DFL1/main/assets/dependency_network.png)
 
-My favorite view — node size is allocated weight, color is how many repos depend on it. You can literally see the backbone of the ecosystem light up.
+My favorite view — node size is allocated weight, color is how many repos depend on it. The backbone of the ecosystem lights up: the high-in-degree crypto primitives and clients that everything else routes through.
 
 ---
 
 ## Does each signal earn its place?
 
-I ran an ablation, scoring each configuration standalone (no anchoring) against the public eval:
+I ran an ablation, scoring each configuration standalone (no anchoring) against the public eval by sum-of-absolute-errors:
 
 | Configuration | SAE |
 |---|---|
@@ -67,7 +102,15 @@ I ran an ablation, scoring each configuration standalone (no anchoring) against 
 | PageRank + Tier | 0.6427 |
 | Tier only | 0.6961 |
 
-The honest and kind of beautiful result: **PageRank alone is the strongest signal.** Graph structure beats every hand-built combination. The tiers and adoption signals help on repos with sparse graph connectivity, but the dependency graph is doing the real work. I'd rather report that truthfully than pretend my tiers were the hero.
+The honest — and kind of beautiful — result: **PageRank alone is the strongest single signal.** Graph structure beats every hand-built combination. The tiers and adoption signals are useful priors for repositories with sparse connectivity in this particular subgraph, but the dependency graph is doing the real work. I'd rather report that truthfully than pretend my hand-tuned tiers were the hero — and it reinforces the whole thesis: importance *is* graph centrality.
+
+---
+
+## What didn't work
+
+- **Ranking by stars.** Popularity and importance diverge hard — `consensus-specs` has a fraction of Solidity's stars but is more structurally central. Star-ranking buried the specs and clients.
+- **Flat / uniform-ish allocations.** Even with correct ordering, compressing the distribution toward uniform spiked the SAE. The jury's Huber-fit weights are wide; the model has to be too.
+- **Over-trusting the tiers.** My first instinct was to lead with hand-built role tiers. The ablation said otherwise — let the graph lead, use tiers as a corrective prior.
 
 ---
 
@@ -86,7 +129,7 @@ Reports SAE/MAE against the public eval and prints the top-weighted repos. Stand
 
 ## Closing
 
-Level I and Level II share a foundation — the same dependency graph that tells you what's *original* also tells you what's *important*. ORACLE-W is the importance half: a principled, graph-first allocation rather than a hand-tuned leaderboard chase.
+Level I and Level II share a foundation — the same dependency graph that tells you what's *original* also tells you what's *important*. ORACLE-W is the importance half: a principled, graph-first allocation built on weighted PageRank rather than a hand-tuned leaderboard chase. The ablation makes the case better than I could argue it — give the graph the wheel and it finds Ethereum's backbone on its own.
 
 Thanks again to the Deep Funding team. Genuinely one of the more thought-provoking problems I've worked on.
 

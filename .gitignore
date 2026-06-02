@@ -1,0 +1,6 @@
+__pycache__/
+*.pyc
+.DS_Store
+data/dependency_graph.json
+data/github_features.csv
+data/graph_features.csv
